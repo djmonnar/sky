@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useStore } from "../store";
 import { Card, StatusBadge, Badge, NaverBadge } from "../components/ui";
 import NaverSyncStatus, { useNaverReservationSync } from "../components/NaverSyncStatus";
@@ -198,7 +199,12 @@ export default function Reservations() {
     mode === "live" ? profile?.name ?? "직원" : currentEmployee?.name ?? "직원";
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("전체");
-  const [selectedDate, setSelectedDate] = useState(TODAY_STR);
+  // 대시보드 「전체 보기」는 ?date=YYYY-MM-DD 로 보던 날을 넘겨 준다
+  const [searchParams] = useSearchParams();
+  const [selectedDate, setSelectedDate] = useState(() => {
+    const fromLink = searchParams.get("date") ?? "";
+    return /^\d{4}-\d{2}-\d{2}$/.test(fromLink) ? fromLink : TODAY_STR;
+  });
   const [selId, setSelId] = useState<number | null>(null);
   const [memo, setMemo] = useState("");
   const [openId, setOpenId] = useState<number | null>(null);

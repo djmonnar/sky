@@ -8,6 +8,7 @@ import { seedFirestore, resetFirestore } from "../dev/seedFirestore";
 import { isMonthlyEmployee } from "../lib/payroll";
 import { latestSyncRun } from "../lib/sales";
 import { isNaverReservation } from "../lib/naverReservations";
+import { addDaysTo } from "../lib/loadWindow";
 import { planTimesForShifts, shiftsForDay, slotSummary } from "../lib/shifts";
 import type { ManagerPermissionKey, Reservation, WorkRecord } from "../data/types";
 
@@ -93,6 +94,19 @@ function untilText(diffMin: number): string {
   return m ? `${h}시간 ${m}분 후` : `${h}시간 후`;
 }
 
+/** "2026-11-29" → { label: "11월 29일 (일)", rel: "오늘" | "내일" | "어제" | "" } */
+function dayLabel(key: string, todayKey: string): { label: string; rel: string } {
+  const [y, m, d] = key.split("-").map(Number);
+  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7;
+  const rel = key === todayKey ? "오늘"
+    : key === addDaysTo(todayKey, 1) ? "내일"
+      : key === addDaysTo(todayKey, -1) ? "어제"
+        : key === addDaysTo(todayKey, 2) ? "모레" : "";
+  return { label: `${m}월 ${d}일 (${DOW_KO[dow]})`, rel };
+}
+
+const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+
 /** 대시보드 예약 한 줄 — 시간 | 이름·네이버 / 인원·좌석·요청 | 상태 */
 function ResvRow({ r, to, next }: { r: Reservation; to?: string; next?: boolean }) {
   const naver = isNaverReservation(r);
@@ -123,6 +137,8 @@ export default function AdminDashboard() {
   } = useStore();
   const [seeding, setSeeding] = useState(false);
   const [showPast, setShowPast] = useState(false);
+  /** 예약 카드가 보는 날. null 이면 「오늘」을 따라간다(자정이 지나면 저절로 다음 날). */
+  const [pickedDate, setPickedDate] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const naverSync = useNaverReservationSync();
   const isAdmin = role === "admin";
@@ -167,17 +183,43 @@ export default function AdminDashboard() {
   const guestCount = sumPeople(activeResv);
   const warnResv = todayReservations.filter((r) => r.status === "확인전화필요");
   const groupResv = todayReservations.filter((r) => r.status === "단체");
-  const naverCount = activeResv.filter(isNaverReservation).length;
   const resvLink = canAccess("reservations") ? "/reservations" : undefined;
+  const naverCount = activeResv.filter(isNaverReservation).length;
+  // 오늘 기준 「지난 예약」: 예약 시각 + 1시간이 지났거나 방문완료
+  const isPastToday = (r: Reservation) => r.status === "방문완료" || minutes(r.time) + PAST_AFTER_MIN < currentMinute;
 
-  // 지난 예약(예약 시각 + 1시간이 지났거나 방문완료)은 접고, 다가오는 예약을 먼저 본다
-  const isPast = (r: Reservation) => r.status === "방문완료" || minutes(r.time) + PAST_AFTER_MIN < currentMinute;
-  const pastResv = activeResv.filter(isPast);
-  const upcomingResv = activeResv.filter((r) => !isPast(r));
-  const visibleResv = showPast ? activeResv : upcomingResv;
+  /* ---- 예약 카드: 화살표·달력으로 고른 날 ---- */
+  const viewDate = pickedDate ?? todayStr;
+  const viewingToday = viewDate === todayStr;
+  const viewDay = dayLabel(viewDate, todayStr);
+  const moveViewDate = (delta: number) => {
+    const next = addDaysTo(viewDate, delta);
+    setPickedDate(next === todayStr ? null : next);
+    setShowPast(false);
+  };
+  const pickViewDate = (value: string) => {
+    if (!DATE_KEY.test(value)) return;
+    setPickedDate(value === todayStr ? null : value);
+    setShowPast(false);
+  };
+  const viewResvLink = resvLink ? (viewingToday ? resvLink : `${resvLink}?date=${viewDate}`) : undefined;
+  const dayResv = viewingToday
+    ? activeResv
+    : reservations
+      .filter((r) => r.date === viewDate && r.status !== "취소" && r.status !== "노쇼")
+      .sort((a, b) => a.time.localeCompare(b.time));
+  const dayGuests = sumPeople(dayResv);
+  const dayNaver = dayResv.filter(isNaverReservation).length;
+  const dayGroups = dayResv.filter((r) => r.status === "단체").length;
+
+  // 오늘을 볼 때만: 지난 예약은 접고 다가오는 예약을 먼저 (다 지났으면 접지 않고 전부)
+  const pastResv = viewingToday ? dayResv.filter(isPastToday) : [];
+  const upcomingResv = dayResv.filter((r) => !pastResv.includes(r));
+  const foldPast = pastResv.length > 0 && upcomingResv.length > 0;
+  const visibleResv = foldPast && !showPast ? upcomingResv : dayResv;
   const lunchResv = visibleResv.filter((r) => r.time < DINNER_FROM);
   const dinnerResv = visibleResv.filter((r) => r.time >= DINNER_FROM);
-  const nextResv = upcomingResv.find((r) => minutes(r.time) >= currentMinute);
+  const nextResv = viewingToday ? upcomingResv.find((r) => minutes(r.time) >= currentMinute) : undefined;
   const nextGroup = nextResv ? upcomingResv.filter((r) => r.time === nextResv.time) : [];
 
   // 미리 챙길 것: 아직 안 지난 단체 세팅 + 확인전화, 시간순
@@ -185,7 +227,7 @@ export default function AdminDashboard() {
     ...groupResv.map((r) => ({ kind: "group" as const, r })),
     ...warnResv.map((r) => ({ kind: "call" as const, r })),
   ]
-    .filter(({ r }) => !isPast(r))
+    .filter(({ r }) => !isPastToday(r))
     .sort((a, b) => a.r.time.localeCompare(b.r.time));
 
   const todayShifts = shiftsForDay(shifts, todayStr, todayDow);
@@ -347,23 +389,45 @@ export default function AdminDashboard() {
             </Card>
           )}
 
-          {/* 오늘 예약: 점심/저녁으로 나누고, 지난 예약은 접는다 */}
+          {/* 예약: ‹ › 로 하루씩, 가운데 날짜를 누르면 달력. 점심/저녁으로 나누고 오늘은 지난 예약을 접는다 */}
           <Card
-            title={<>오늘 예약 {activeResv.length > 0 && <span className="dash-count">{activeResv.length}</span>}</>}
+            title={<>{viewDay.rel ? `${viewDay.rel} 예약` : "예약"} {dayResv.length > 0 && <span className="dash-count">{dayResv.length}</span>}</>}
             icon="📋"
-            action={resvLink ? <Link to={resvLink} className="card-link">전체 보기 ›</Link> : undefined}
+            action={viewResvLink ? <Link to={viewResvLink} className="card-link">전체 보기 ›</Link> : undefined}
           >
-            {activeResv.length > 0 ? (
+            <div className="dash-datebar">
+              <button type="button" className="dash-date-step" aria-label="전날 예약 보기" onClick={() => moveViewDate(-1)}>‹</button>
+              <label className="dash-date-pick">
+                <span className="dash-date-cal" aria-hidden="true">📅</span>
+                <span className="dash-date-text">{viewDay.label}</span>
+                {viewDay.rel && <span className={`dash-date-rel ${viewingToday ? "today" : ""}`}>{viewDay.rel}</span>}
+                <input
+                  type="date"
+                  aria-label="날짜 골라 예약 보기"
+                  value={viewDate}
+                  onChange={(e) => pickViewDate(e.target.value)}
+                  onClick={(e) => {
+                    try { e.currentTarget.showPicker?.(); } catch { /* 지원 안 하면 기본 동작 */ }
+                  }}
+                />
+              </label>
+              <button type="button" className="dash-date-step" aria-label="다음날 예약 보기" onClick={() => moveViewDate(1)}>›</button>
+              {!viewingToday && (
+                <button type="button" className="dash-date-today" onClick={() => pickViewDate(todayStr)}>오늘</button>
+              )}
+            </div>
+
+            {dayResv.length > 0 ? (
               <>
                 <div className="dash-resv-summary">
-                  <span className="dash-pill"><b>{activeResv.length}</b>팀 · <b>{guestCount}</b>명</span>
-                  {naverCount > 0 && (
-                    <span className="dash-pill naver"><span className="naver-n" aria-hidden="true">N</span>네이버 <b>{naverCount}</b></span>
+                  <span className="dash-pill"><b>{dayResv.length}</b>팀 · <b>{dayGuests}</b>명</span>
+                  {dayNaver > 0 && (
+                    <span className="dash-pill naver"><span className="naver-n" aria-hidden="true">N</span>네이버 <b>{dayNaver}</b></span>
                   )}
-                  {activeResv.length - naverCount > 0 && (
-                    <span className="dash-pill">직접 <b>{activeResv.length - naverCount}</b></span>
+                  {dayResv.length - dayNaver > 0 && (
+                    <span className="dash-pill">직접 <b>{dayResv.length - dayNaver}</b></span>
                   )}
-                  {groupResv.length > 0 && <span className="dash-pill warn">단체 <b>{groupResv.length}</b></span>}
+                  {dayGroups > 0 && <span className="dash-pill warn">단체 <b>{dayGroups}</b></span>}
                 </div>
 
                 {nextResv && (
@@ -376,7 +440,7 @@ export default function AdminDashboard() {
                   </div>
                 )}
 
-                {pastResv.length > 0 && (
+                {foldPast && (
                   <button type="button" className="dash-past-toggle" onClick={() => setShowPast((v) => !v)} aria-expanded={showPast}>
                     {showPast ? "지난 예약 접기" : `지난 예약 ${pastResv.length}건 보기`}
                     <span className={`dash-past-chev ${showPast ? "open" : ""}`} aria-hidden="true">›</span>
@@ -391,18 +455,14 @@ export default function AdminDashboard() {
                     </div>
                     <div className="dash-resv-list">
                       {list.map((r) => (
-                        <ResvRow key={r.id} r={r} to={resvLink} next={nextResv?.time === r.time && !isPast(r)} />
+                        <ResvRow key={r.id} r={r} to={viewResvLink} next={nextResv?.time === r.time && !pastResv.includes(r)} />
                       ))}
                     </div>
                   </div>
                 ))}
-
-                {visibleResv.length === 0 && (
-                  <div className="empty-state">남은 예약이 없습니다. 오늘 예약 {pastResv.length}건은 모두 지났어요.</div>
-                )}
               </>
             ) : (
-              <div className="empty-state">오늘 예약이 없습니다.</div>
+              <div className="empty-state">{viewingToday ? "오늘" : viewDay.label} 예약이 없습니다.</div>
             )}
           </Card>
 

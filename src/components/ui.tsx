@@ -32,6 +32,24 @@ export function NaverBadge({ title }: { title?: string }) {
   );
 }
 
+/* ---------- 로고 ---------- */
+/**
+ * 「百年家業 하늘땅 숯불갈비」 로고. 밝은 바탕엔 검정 글자(dark), 어두운 바탕(사이드바)엔 흰 글자(light).
+ * 파일: public/brand/logo-black.png · logo-white.png (가로:세로 ≈ 8.3:1, 투명 바탕)
+ */
+export function BrandLogo({ tone = "dark", className = "" }: { tone?: "dark" | "light"; className?: string }) {
+  return (
+    <img
+      className={`brand-wordmark ${className}`}
+      src={tone === "light" ? "/brand/logo-white.png" : "/brand/logo-black.png"}
+      alt="백년가업 하늘땅 숯불갈비"
+      width={1000}
+      height={121}
+      decoding="async"
+    />
+  );
+}
+
 /* ---------- 카드 ---------- */
 export function Card({
   title, icon, action, children, className = "",

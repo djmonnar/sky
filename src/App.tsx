@@ -6,6 +6,7 @@ import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import CompleteProfile from "./pages/CompleteProfile";
 import type { ManagerPermissionKey } from "./data/types";
+import { BrandLogo } from "./components/ui";
 
 /*
   화면은 들어갈 때 받는다(2026-11-04 — 「대시보드 로딩이 너무 길다」). 전에는 열다섯 화면을 한 파일(559KB)로
@@ -35,7 +36,7 @@ function Splash({ text }: { text: string }) {
   return (
     <div className="login-wrap">
       <div style={{ textAlign: "center" }}>
-        <div className="brand-logo" style={{ width: 52, height: 52, fontSize: 26, margin: "0 auto" }}>🌿</div>
+        <BrandLogo className="login-wordmark" />
         <p className="muted" style={{ marginTop: 14 }}>{text}</p>
       </div>
     </div>

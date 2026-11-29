@@ -1,6 +1,7 @@
 import { useState, FormEvent } from "react";
 import { useStore } from "../store";
 import { authErrorMessage } from "../services/auth";
+import { BrandLogo } from "../components/ui";
 
 const BANKS = [
   "국민", "신한", "우리", "하나", "농협", "기업", "SC제일",
@@ -57,8 +58,8 @@ export default function CompleteProfile() {
     <div className="login-wrap">
       <form className="card login-card" onSubmit={submit}>
         <div className="login-brand">
-          <div className="brand-logo" style={{ width: 52, height: 52, fontSize: 26 }}>🌿</div>
-          <h1 style={{ fontSize: 21, marginTop: 12 }}>프로필 완성하기</h1>
+          <BrandLogo className="login-wordmark" />
+          <h1 style={{ fontSize: 21, marginTop: 14 }}>프로필 완성하기</h1>
           <p className="muted small" style={{ margin: "4px 0 0" }}>
             가입이 마무리되지 않았어요. 정보를 한 번만 더 확인해주세요.
           </p>
