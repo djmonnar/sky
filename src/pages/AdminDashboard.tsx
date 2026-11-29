@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useStore } from "../store";
-import { Card, StatusBadge, Badge } from "../components/ui";
+import { Card, StatusBadge, Badge, NaverBadge } from "../components/ui";
+import { clock as kstClock, useNaverReservationSync } from "../components/NaverSyncStatus";
 import { DOW_KO, dowIndex, fmtDate, minutes } from "../data";
 import { seedFirestore, resetFirestore } from "../dev/seedFirestore";
 import { isMonthlyEmployee } from "../lib/payroll";
 import { latestSyncRun } from "../lib/sales";
+import { isNaverReservation } from "../lib/naverReservations";
 import { planTimesForShifts, shiftsForDay, slotSummary } from "../lib/shifts";
-import type { ManagerPermissionKey, WorkRecord } from "../data/types";
+import type { ManagerPermissionKey, Reservation, WorkRecord } from "../data/types";
 
 function nowHHMM(date: Date): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
@@ -55,12 +57,12 @@ function greetingFor(hour: number): string {
 }
 
 /** 눌러서 들어갈 수 있으면 링크, 아니면 그냥 타일 */
-function KpiTile({ to, tone, label, value, unit, sub }: {
-  to?: string; tone?: string; label: string; value: ReactNode; unit?: string; sub: string;
+function KpiTile({ to, tone, icon, label, value, unit, sub }: {
+  to?: string; tone?: string; icon: string; label: string; value: ReactNode; unit?: string; sub: string;
 }) {
   const body = (
     <>
-      <span className="dash-kpi-label">{label}</span>
+      <span className="dash-kpi-label"><span className="dash-kpi-ic" aria-hidden="true">{icon}</span>{label}</span>
       <strong>{value}{unit && <em>{unit}</em>}</strong>
       <small>{sub}</small>
     </>
@@ -69,12 +71,60 @@ function KpiTile({ to, tone, label, value, unit, sub }: {
   return to ? <Link to={to} className={className}>{body}</Link> : <div className={className}>{body}</div>;
 }
 
+/** 이 시각 전은 점심, 이후는 저녁으로 나눠 보여 준다 (브레이크 15:00) */
+const DINNER_FROM = "15:00";
+/** 예약 시각에서 이만큼 지나면 「지난 예약」으로 접는다 (분) */
+const PAST_AFTER_MIN = 60;
+
+const ATTENDANCE_TONE: Record<AttendanceLabel, string> = {
+  기록필요: "amber", 근무중: "green", 출근전: "gray", 기록제출: "amber", 퇴근완료: "gray",
+};
+
+function sumPeople(list: Reservation[]): number {
+  return list.reduce((sum, r) => sum + (Number(r.people) || 0), 0);
+}
+
+/** "N분 후" / "1시간 20분 후" */
+function untilText(diffMin: number): string {
+  if (diffMin <= 0) return "지금";
+  const h = Math.floor(diffMin / 60);
+  const m = diffMin % 60;
+  if (!h) return `${m}분 후`;
+  return m ? `${h}시간 ${m}분 후` : `${h}시간 후`;
+}
+
+/** 대시보드 예약 한 줄 — 시간 | 이름·네이버 / 인원·좌석·요청 | 상태 */
+function ResvRow({ r, to, next }: { r: Reservation; to?: string; next?: boolean }) {
+  const naver = isNaverReservation(r);
+  const body = (
+    <>
+      <span className="dash-resv-time">{r.time}</span>
+      <div className="dash-resv-body">
+        <div className="dash-resv-name">
+          <span className="dash-ellipsis">{r.name}</span>
+          {naver && <NaverBadge title={r.naver?.bookingId ? `네이버 예약번호 ${r.naver.bookingId}` : undefined} />}
+        </div>
+        <div className="dash-resv-meta">
+          <b>{r.people}명</b>
+          {r.seat && <span> · {r.seat}</span>}
+          {r.request && <span className="dash-resv-req"> · {r.request}</span>}
+        </div>
+      </div>
+      <StatusBadge status={r.status} />
+    </>
+  );
+  const className = `dash-resv${next ? " next" : ""}${r.status === "방문완료" ? " done" : ""}`;
+  return to ? <Link to={to} className={className}>{body}</Link> : <div className={className}>{body}</div>;
+}
+
 export default function AdminDashboard() {
   const {
     reservations, shifts, records, employees, salesDailySummaries, salesSyncRuns, mode, loading, showToast, role, managerPermissions, profile,
   } = useStore();
   const [seeding, setSeeding] = useState(false);
+  const [showPast, setShowPast] = useState(false);
   const [now, setNow] = useState(() => new Date());
+  const naverSync = useNaverReservationSync();
   const isAdmin = role === "admin";
   const canAccess = (key: ManagerPermissionKey) => isAdmin || (role === "manager" && managerPermissions[key]);
   const todayStr = useMemo(() => fmtDate(now), [now]);
@@ -114,9 +164,29 @@ export default function AdminDashboard() {
   const activeResv = todayReservations
     .filter((r) => r.status !== "취소" && r.status !== "노쇼")
     .sort((a, b) => a.time.localeCompare(b.time));
-  const guestCount = activeResv.reduce((sum, r) => sum + (Number(r.people) || 0), 0);
+  const guestCount = sumPeople(activeResv);
   const warnResv = todayReservations.filter((r) => r.status === "확인전화필요");
   const groupResv = todayReservations.filter((r) => r.status === "단체");
+  const naverCount = activeResv.filter(isNaverReservation).length;
+  const resvLink = canAccess("reservations") ? "/reservations" : undefined;
+
+  // 지난 예약(예약 시각 + 1시간이 지났거나 방문완료)은 접고, 다가오는 예약을 먼저 본다
+  const isPast = (r: Reservation) => r.status === "방문완료" || minutes(r.time) + PAST_AFTER_MIN < currentMinute;
+  const pastResv = activeResv.filter(isPast);
+  const upcomingResv = activeResv.filter((r) => !isPast(r));
+  const visibleResv = showPast ? activeResv : upcomingResv;
+  const lunchResv = visibleResv.filter((r) => r.time < DINNER_FROM);
+  const dinnerResv = visibleResv.filter((r) => r.time >= DINNER_FROM);
+  const nextResv = upcomingResv.find((r) => minutes(r.time) >= currentMinute);
+  const nextGroup = nextResv ? upcomingResv.filter((r) => r.time === nextResv.time) : [];
+
+  // 미리 챙길 것: 아직 안 지난 단체 세팅 + 확인전화, 시간순
+  const todoItems = [
+    ...groupResv.map((r) => ({ kind: "group" as const, r })),
+    ...warnResv.map((r) => ({ kind: "call" as const, r })),
+  ]
+    .filter(({ r }) => !isPast(r))
+    .sort((a, b) => a.r.time.localeCompare(b.r.time));
 
   const todayShifts = shiftsForDay(shifts, todayStr, todayDow);
   const todayWorkers = Array.from(new Set(todayShifts.map((s) => s.employeeId)))
@@ -128,6 +198,8 @@ export default function AdminDashboard() {
         employeeId,
         name: emp?.name ?? workerShifts[0]?.employeeName ?? "직접 입력",
         meta: `${slotSummary(workerShifts)}${emp ? "" : " · 직접 입력"} · ${plan.start}–${plan.end}`,
+        slot: slotSummary(workerShifts),
+        hours: `${plan.start}–${plan.end}`,
         attendance: attendanceBadgeFor(
           records.filter((record) => record.empId === employeeId && record.date === todayStr),
           plan,
@@ -193,14 +265,18 @@ export default function AdminDashboard() {
       {/* ── 핵심 숫자 ── */}
       <div className="dash-kpis">
         <KpiTile
-          to={canAccess("reservations") ? "/reservations" : undefined}
+          to={resvLink}
+          icon="📋"
           label="오늘 예약"
           value={activeResv.length}
           unit="건"
-          sub={activeResv.length ? `${guestCount}명${groupResv.length ? ` · 단체 ${groupResv.length}건` : ""}` : "예약 없음"}
+          sub={activeResv.length
+            ? [`${guestCount}명`, naverCount ? `네이버 ${naverCount}` : "", groupResv.length ? `단체 ${groupResv.length}` : ""].filter(Boolean).join(" · ")
+            : "예약 없음"}
         />
         <KpiTile
           to={canAccess("scheduleManage") ? "/schedule-manage" : undefined}
+          icon="👥"
           label="오늘 근무"
           value={todayWorkers.length}
           unit="명"
@@ -211,6 +287,7 @@ export default function AdminDashboard() {
         {canAccess("sales") && (
           <KpiTile
             to="/finance"
+            icon="💰"
             label={posLatest ? `POS 매출 · ${shortDate(posLatest.businessDate)}${posLatest.okpos ? " · OK포스" : ""}` : "POS 매출"}
             value={posLatest ? Math.round(posLatest.netAmount).toLocaleString("ko-KR") : "—"}
             unit={posLatest ? "원" : undefined}
@@ -224,6 +301,7 @@ export default function AdminDashboard() {
         <KpiTile
           to={isAdmin ? "/payroll" : undefined}
           tone={todoCount > 0 ? "warn" : ""}
+          icon="✅"
           label="확인할 일"
           value={todoCount}
           unit="건"
@@ -233,73 +311,135 @@ export default function AdminDashboard() {
         />
       </div>
 
-      {/* ── 알림: 있을 때만 ── */}
-      {(groupResv.length > 0 || warnResv.length > 0) && (
-        <div className="dash-alerts">
-          {groupResv.map((r) => (
-            <Link to="/reservations" className="dash-alert warn" key={r.id}>
-              <span>👥</span>
-              <span>{r.time} 단체 {r.people}명 · {r.name}<span className="desc"> · {r.seat || "좌석 미정"} · 사전 세팅</span></span>
-            </Link>
-          ))}
-          {warnResv.map((r) => (
-            <Link to="/reservations" className="dash-alert danger" key={r.id}>
-              <span>📞</span>
-              <span>{r.time} {r.name} 확인전화 필요<span className="desc"> · {r.phone || "연락처 없음"}</span></span>
-            </Link>
-          ))}
-        </div>
-      )}
-
       <div className="grid grid-main-side">
         <div className="stack">
-          {/* 오늘 예약 */}
+          {/* 미리 챙길 것: 단체 세팅·확인전화가 있을 때만, 한 카드에 시간순 */}
+          {todoItems.length > 0 && (
+            <Card title={<>미리 챙길 것 <span className="dash-count">{todoItems.length}</span></>} icon="📌" className="dash-todo-card">
+              <div className="dash-todo">
+                {todoItems.map(({ kind, r }) => {
+                  const body = (
+                    <>
+                      <span className="dash-todo-ic" aria-hidden="true">{kind === "group" ? "👥" : "📞"}</span>
+                      <span className="dash-todo-time">{r.time}</span>
+                      <span className="dash-todo-body">
+                        <span className="dash-todo-main">
+                          <span className="dash-ellipsis">
+                            {kind === "group" ? `단체 ${r.people}명 · ${r.name}` : `${r.name} 확인전화`}
+                          </span>
+                          {isNaverReservation(r) && <NaverBadge />}
+                        </span>
+                        <span className="dash-todo-sub">
+                          {kind === "group"
+                            ? `${r.seat || "좌석 미정"} · 사전 세팅${r.request ? ` · ${r.request}` : ""}`
+                            : `${r.people}명 · ${r.phone || "연락처 없음"}`}
+                        </span>
+                      </span>
+                      {resvLink && <span className="dash-chev" aria-hidden="true">›</span>}
+                    </>
+                  );
+                  const className = `dash-todo-row ${kind === "group" ? "warn" : "danger"}`;
+                  return resvLink
+                    ? <Link to={resvLink} className={className} key={`${kind}-${r.id}`}>{body}</Link>
+                    : <div className={className} key={`${kind}-${r.id}`}>{body}</div>;
+                })}
+              </div>
+            </Card>
+          )}
+
+          {/* 오늘 예약: 점심/저녁으로 나누고, 지난 예약은 접는다 */}
           <Card
-            title="오늘 예약"
+            title={<>오늘 예약 {activeResv.length > 0 && <span className="dash-count">{activeResv.length}</span>}</>}
             icon="📋"
-            action={canAccess("reservations") ? <Link to="/reservations" className="card-link">전체 보기 ›</Link> : undefined}
+            action={resvLink ? <Link to={resvLink} className="card-link">전체 보기 ›</Link> : undefined}
           >
             {activeResv.length > 0 ? (
-              activeResv.slice(0, 8).map((r) => (
-                <div className="list-row" key={r.id}>
-                  <span className="list-time">{r.time}</span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="bold dash-ellipsis">{r.name} <span className="muted small">· {r.people}명{r.seat ? ` · ${r.seat}` : ""}</span></div>
-                    {r.request && <div className="muted small dash-ellipsis">{r.request}</div>}
-                  </div>
-                  <StatusBadge status={r.status} />
+              <>
+                <div className="dash-resv-summary">
+                  <span className="dash-pill"><b>{activeResv.length}</b>팀 · <b>{guestCount}</b>명</span>
+                  {naverCount > 0 && (
+                    <span className="dash-pill naver"><span className="naver-n" aria-hidden="true">N</span>네이버 <b>{naverCount}</b></span>
+                  )}
+                  {activeResv.length - naverCount > 0 && (
+                    <span className="dash-pill">직접 <b>{activeResv.length - naverCount}</b></span>
+                  )}
+                  {groupResv.length > 0 && <span className="dash-pill warn">단체 <b>{groupResv.length}</b></span>}
                 </div>
-              ))
+
+                {nextResv && (
+                  <div className="dash-next">
+                    <span className="dash-next-label">다음 예약</span>
+                    <span className="dash-next-main">
+                      <b>{nextResv.time}</b> · {nextGroup.length > 1 ? `${nextGroup.length}팀 ${sumPeople(nextGroup)}명` : `${nextResv.name} ${nextResv.people}명`}
+                    </span>
+                    <span className="dash-next-when">{untilText(minutes(nextResv.time) - currentMinute)}</span>
+                  </div>
+                )}
+
+                {pastResv.length > 0 && (
+                  <button type="button" className="dash-past-toggle" onClick={() => setShowPast((v) => !v)} aria-expanded={showPast}>
+                    {showPast ? "지난 예약 접기" : `지난 예약 ${pastResv.length}건 보기`}
+                    <span className={`dash-past-chev ${showPast ? "open" : ""}`} aria-hidden="true">›</span>
+                  </button>
+                )}
+
+                {([["점심", lunchResv], ["저녁", dinnerResv]] as const).map(([label, list]) => list.length > 0 && (
+                  <div className="dash-meal" key={label}>
+                    <div className="dash-meal-head">
+                      <span>{label === "점심" ? "☀️" : "🌙"} {label}</span>
+                      <em>{list.length}팀 · {sumPeople(list)}명</em>
+                    </div>
+                    <div className="dash-resv-list">
+                      {list.map((r) => (
+                        <ResvRow key={r.id} r={r} to={resvLink} next={nextResv?.time === r.time && !isPast(r)} />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                {visibleResv.length === 0 && (
+                  <div className="empty-state">남은 예약이 없습니다. 오늘 예약 {pastResv.length}건은 모두 지났어요.</div>
+                )}
+              </>
             ) : (
               <div className="empty-state">오늘 예약이 없습니다.</div>
             )}
-            {activeResv.length > 8 && <div className="muted small" style={{ marginTop: 8 }}>외 {activeResv.length - 8}건</div>}
           </Card>
 
-          {/* 직원 출근 현황 */}
-          <Card title="직원 출근 현황" icon="👥" action={canAccess("scheduleManage") ? <Link to="/schedule-manage" className="card-link">근무표 ›</Link> : undefined}>
+          {/* 직원 출근 현황: 상태별로 묶고 이름은 촘촘하게 */}
+          <Card
+            title={<>직원 출근 현황 {todayWorkers.length > 0 && <span className="dash-count">{todayWorkers.length}</span>}</>}
+            icon="👥"
+            action={canAccess("scheduleManage") ? <Link to="/schedule-manage" className="card-link">근무표 ›</Link> : undefined}
+          >
             {todayWorkers.length > 0 ? (
-              <>
-                <div className="attend-summary">
-                  {attendanceCounts.근무중 > 0 && <span className="attend-chip on">근무중<b>{attendanceCounts.근무중}</b></span>}
-                  {attendanceCounts.출근전 > 0 && <span className="attend-chip">출근전<b>{attendanceCounts.출근전}</b></span>}
-                  {attendanceCounts.기록필요 > 0 && <span className="attend-chip need">기록필요<b>{attendanceCounts.기록필요}</b></span>}
-                  {attendanceCounts.기록제출 > 0 && <span className="attend-chip need">기록제출<b>{attendanceCounts.기록제출}</b></span>}
-                  {attendanceCounts.퇴근완료 > 0 && <span className="attend-chip">퇴근완료<b>{attendanceCounts.퇴근완료}</b></span>}
-                </div>
-                <div className="attend-list">
-                  {todayWorkers.map((worker) => (
-                    <div key={worker.employeeId} className="attend-row">
-                      <span className="avatar">{worker.name[0]}</span>
-                      <div className="attend-body">
-                        <div className="attend-name">{worker.name}</div>
-                        <div className="attend-meta">{worker.meta}</div>
+              <div className="attend-groups">
+                {ATTENDANCE_ORDER.map((label) => {
+                  const group = todayWorkers.filter((worker) => worker.attendance.label === label);
+                  if (group.length === 0) return null;
+                  return (
+                    <div className={`attend-group tone-${ATTENDANCE_TONE[label]}`} key={label}>
+                      <div className="attend-group-head">
+                        <span className="attend-dot" aria-hidden="true" />
+                        {label}
+                        <b>{group.length}</b>
                       </div>
-                      <Badge tone={worker.attendance.tone}>{worker.attendance.label}</Badge>
+                      <div className="attend-grid">
+                        {group.map((worker) => (
+                          <div key={worker.employeeId} className="attend-cell" title={worker.meta}>
+                            <span className="avatar">{worker.name[0]}</span>
+                            <div className="attend-body">
+                              <div className="attend-name">{worker.name}</div>
+                              <div className="attend-meta">{worker.slot}</div>
+                              <div className="attend-meta num">{worker.hours}</div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  ))}
-                </div>
-              </>
+                  );
+                })}
+              </div>
             ) : (
               <div className="empty-state">오늘 배치된 근무가 없습니다.</div>
             )}
@@ -329,10 +469,19 @@ export default function AdminDashboard() {
           )}
 
           {/* 데이터 연결 상태: 작게 */}
-          {canAccess("sales") && (
-            <Card title="데이터 연결" icon="🔄" action={<Link to="/finance" className="card-link">매출·매입 ›</Link>}>
+          {(canAccess("sales") || naverSync) && (
+            <Card title="데이터 연결" icon="🔄" action={canAccess("sales") ? <Link to="/finance" className="card-link">매출·매입 ›</Link> : undefined}>
               <div className="dash-sync">
-                <span>POS 매출 <b>{syncedAt(latestSalesSync?.finishedAt || latestSalesSync?.startedAt)}</b>{latestSalesSync?.status && latestSalesSync.status !== "success" ? <Badge tone="amber">{latestSalesSync.status}</Badge> : null}</span>
+                {naverSync && (
+                  <span>
+                    <NaverBadge title="네이버 예약 동기화" />
+                    예약 <b>{kstClock(naverSync.lastRunAt) ?? "아직 없음"}</b>
+                    {!(naverSync.status === "success" || naverSync.status === "partial") && <Badge tone="amber">못 받음</Badge>}
+                  </span>
+                )}
+                {canAccess("sales") && (
+                  <span>POS 매출 <b>{syncedAt(latestSalesSync?.finishedAt || latestSalesSync?.startedAt)}</b>{latestSalesSync?.status && latestSalesSync.status !== "success" ? <Badge tone="amber">{latestSalesSync.status}</Badge> : null}</span>
+                )}
               </div>
             </Card>
           )}

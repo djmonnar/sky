@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../store";
-import { Card, StatusBadge, Badge } from "../components/ui";
+import { Card, StatusBadge, Badge, NaverBadge } from "../components/ui";
 import NaverSyncStatus, { useNaverReservationSync } from "../components/NaverSyncStatus";
 import MonthlyReservationSummary from "../components/MonthlyReservationSummary";
 import {
@@ -106,7 +106,7 @@ function NaverBadges({ r, duplicateWith, otherStore }: { r: Reservation; duplica
   const others = duplicateWith.map(shortLabel).join(", ");
   return (
     <>
-      {naver && <span className="badge naver" title={`네이버 예약번호 ${r.naver?.bookingId}`}>네이버</span>}
+      {naver && <NaverBadge title={`네이버 예약번호 ${r.naver?.bookingId}`} />}
       {naver && otherStore && (
         <span
           className="badge naver dup"
@@ -517,7 +517,7 @@ export default function Reservations() {
         <Card title={editingId ? "예약 수정" : "새 예약 등록"} icon="☎">
           {editingId !== null && isNaver(form) && (
             <div className="naver-note" style={{ marginTop: 0, marginBottom: 12 }}>
-              <span className="badge naver" style={{ marginRight: 6 }}>네이버</span>
+              <span style={{ marginRight: 6 }}><NaverBadge /></span>
               {NAVER_OWNED_NOTE}
             </div>
           )}
