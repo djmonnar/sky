@@ -2,6 +2,7 @@ import { useState, FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useStore } from "../store";
 import { authErrorMessage } from "../services/auth";
+import { BrandLogo } from "../components/ui";
 
 const BANKS = [
   "국민", "신한", "우리", "하나", "농협", "기업", "SC제일",
@@ -67,8 +68,8 @@ export default function Signup() {
     <div className="login-wrap">
       <form className="card login-card" onSubmit={submit}>
         <div className="login-brand">
-          <div className="brand-logo" style={{ width: 52, height: 52, fontSize: 26 }}>🌿</div>
-          <h1 style={{ fontSize: 22, marginTop: 12 }}>하늘땅 매장관리</h1>
+          <BrandLogo className="login-wordmark" />
+          <h1 style={{ fontSize: 22, marginTop: 14 }}>매장관리</h1>
           <p className="muted small" style={{ margin: "4px 0 0" }}>
             직원 회원가입
           </p>

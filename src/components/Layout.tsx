@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import { useStore } from "../store";
 import PushNotificationBell from "./PushNotificationBell";
 import ChatWidget from "./ChatWidget";
+import { BrandLogo } from "./ui";
 import type { ManagerPermissionKey } from "../data/types";
 
 interface NavDef {
@@ -120,13 +121,10 @@ export default function Layout({ children }: { children: ReactNode }) {
     <div className="shell">
       {/* 데스크톱 사이드바 */}
       <aside className="sidebar">
-        <div className="sidebar-brand">
-          <div className="brand-logo">🌿</div>
-          <div>
-            <div className="brand-name">하늘땅</div>
-            <div className="brand-sub">매장관리</div>
-          </div>
-        </div>
+        <Link to="/" className="sidebar-brand" aria-label="홈으로">
+          <BrandLogo tone="light" />
+          <div className="brand-sub">매장관리</div>
+        </Link>
         <nav className="nav">
           {nav.map((n) => (
             <NavLink
@@ -157,12 +155,10 @@ export default function Layout({ children }: { children: ReactNode }) {
       <div className="main">
         {/* 모바일 헤더 */}
         <header className="mobile-head">
-          <div className="mobile-brand">
-            <div className="brand-logo">🌿</div>
-            <div>
-              <div className="brand-name" style={{ fontSize: 15 }}>하늘땅 <span className="muted small">매장관리</span></div>
-            </div>
-          </div>
+          <Link to="/" className="mobile-brand" aria-label="홈으로">
+            <BrandLogo />
+            <span className="mobile-brand-sub">매장관리</span>
+          </Link>
           <div className="topbar-right">
             <PushNotificationBell />
             {mode === "demo" ? (
