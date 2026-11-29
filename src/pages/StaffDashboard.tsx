@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useStore } from "../store";
-import { Card, StatusBadge, Badge } from "../components/ui";
+import { Card, StatusBadge, Badge, NaverBadge } from "../components/ui";
 import { DOW_KO, dowIndex, fmtDate, weekDates } from "../data";
 import {
   countSlots,
@@ -13,6 +13,7 @@ import {
 } from "../lib/shifts";
 import { isMonthlyEmployee, payBasisLabel } from "../lib/payroll";
 import { fmtMinutes } from "../lib/attendance";
+import { isNaverReservation } from "../lib/naverReservations";
 
 export default function StaffDashboard() {
   const {
@@ -44,6 +45,7 @@ export default function StaffDashboard() {
 
   const todayResv = reservations
     .filter((r) => r.date === todayStr && r.status !== "취소" && r.status !== "노쇼")
+    .sort((a, b) => a.time.localeCompare(b.time))
     .slice(0, 4);
 
   const saveQuick = () => {
@@ -184,16 +186,21 @@ export default function StaffDashboard() {
             icon="📋"
             action={<Link to="/reservations" className="card-link">전체 보기 ›</Link>}
           >
-            {todayResv.map((r) => (
+            {todayResv.length > 0 ? todayResv.map((r) => (
               <div className="list-row" key={r.id}>
                 <span className="list-time">{r.time}</span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="bold">{r.name} <span className="muted small">· {r.people}명</span></div>
-                  <div className="muted small">{r.seat}{r.request ? ` · ${r.request}` : ""}</div>
+                  <div className="bold dash-resv-name">
+                    <span className="dash-ellipsis">{r.name} <span className="muted small">· {r.people}명</span></span>
+                    {isNaverReservation(r) && <NaverBadge />}
+                  </div>
+                  <div className="muted small">{[r.seat, r.request].filter(Boolean).join(" · ")}</div>
                 </div>
                 <StatusBadge status={r.status} />
               </div>
-            ))}
+            )) : (
+              <div className="empty-state">오늘 예약이 없습니다.</div>
+            )}
           </Card>
 
           {hasWork && (

@@ -20,6 +20,18 @@ export function Badge({ tone = "green", children }: { tone?: string; children: R
   return <span className={`badge ${tone}`}>{children}</span>;
 }
 
+/**
+ * 「네이버」 출처 표시 — 네이버 예약 동기화가 만든 예약에 붙인다.
+ * 상태 배지(예약확정=연한 초록)와 헷갈리지 않게 네이버 초록 N 마크를 앞에 둔다.
+ */
+export function NaverBadge({ title }: { title?: string }) {
+  return (
+    <span className="badge naver-src" title={title ?? "네이버 예약"}>
+      <span className="naver-n" aria-hidden="true">N</span>네이버
+    </span>
+  );
+}
+
 /* ---------- 카드 ---------- */
 export function Card({
   title, icon, action, children, className = "",

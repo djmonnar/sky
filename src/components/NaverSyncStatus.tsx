@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useStore } from "../store";
+import { NaverBadge } from "./ui";
 import { fsSyncNaverReservations, subscribeNaverReservationSync } from "../services/firestore";
 import type { NaverReservationSyncState } from "../data/types";
 
@@ -32,7 +33,8 @@ export function useNaverReservationSync(): NaverReservationSyncState | null {
   return live ? state : null;
 }
 
-function clock(iso: string | null): string | null {
+/** ISO 시각 → 「11. 29. 17:40」 (한국 시각) */
+export function clock(iso: string | null): string | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.valueOf())) return null;
@@ -74,7 +76,7 @@ export default function NaverSyncStatus({ state }: { state: NaverReservationSync
 
   return (
     <div className={`naver-sync ${received ? "" : "warn"}`} role="status">
-      <span className="badge naver">네이버</span>
+      <NaverBadge title="네이버 예약 동기화" />
       <span className="naver-sync-text">
         {/* 시각 덩어리(「10. 19. 16:50」)는 중간에서 줄이 끊기면 날짜와 시각이 떨어져 읽힌다. */}
         <span className="naver-sync-head">
