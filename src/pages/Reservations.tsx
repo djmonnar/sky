@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useStore } from "../store";
 import { Card, StatusBadge, Badge, NaverBadge } from "../components/ui";
@@ -130,7 +130,7 @@ function NaverBadges({ r, duplicateWith, otherStore }: { r: Reservation; duplica
   );
 }
 
-type Filter = "전체" | "오전" | "오후" | "주의";
+type Filter = "전체" | "점심" | "저녁" | "주의";
 type TimePeriod = "AM" | "PM";
 
 const QUICK_STATUS: { s: ResvStatus; cls: string; ic: string }[] = [
@@ -190,6 +190,120 @@ function addDays(value: string, amount: number): string {
   return fmtDate(date);
 }
 
+/** 이 시각 전은 점심, 이후는 저녁 — 대시보드·월별 집계·근무표와 같은 경계(브레이크 15:00) */
+const DINNER_FROM = "15:00";
+
+type DayTally = { teams: number; people: number };
+
+/** 오는 손님만 센다 — 취소·노쇼는 뺀다(「전체 예약」 건수와 같은 기준). */
+const isComing = (r: Reservation) => r.status !== "취소" && r.status !== "노쇼";
+
+function tally(list: readonly Reservation[]): DayTally {
+  const coming = list.filter(isComing);
+  return {
+    teams: coming.length,
+    people: coming.reduce((sum, r) => sum + (Number(r.people) || 0), 0),
+  };
+}
+
+/** 「2026-06-12 10:20」 → 「6/12 10:20」 */
+function shortStamp(value: string): string {
+  const match = value.match(/^\d{4}-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
+  return match ? `${Number(match[1])}/${Number(match[2])} ${match[3]}` : value;
+}
+
+/**
+ * 날짜 띠에 늘어놓을 날 — 오늘 사흘 전부터 31일. 달력으로 그 밖의 날을 고르면 그날 사흘 전부터
+ * 다시 잡는다. 고를 때마다 띠가 다시 잡히면 손가락 밑에서 칸이 움직이므로, 띠 안의 날을 누르는 동안은
+ * 그대로 둔다.
+ */
+const STRIP_BEFORE = 3;
+const STRIP_DAYS = 31;
+
+function stripDates(selected: string): string[] {
+  const todayStart = addDays(TODAY_STR, -STRIP_BEFORE);
+  const todayEnd = addDays(todayStart, STRIP_DAYS - 1);
+  const start = selected >= todayStart && selected <= todayEnd
+    ? todayStart
+    : addDays(selected, -STRIP_BEFORE);
+  return Array.from({ length: STRIP_DAYS }, (_, index) => addDays(start, index));
+}
+
+/** 「12월 4일 금요일」 */
+function longDateLabel(value: string): string {
+  const date = parseLocalDate(value);
+  return `${date.getMonth() + 1}월 ${date.getDate()}일 ${DOW_KO[dowIndex(date)]}요일`;
+}
+
+/**
+ * 날짜 띠 — 날마다 몇 팀인지 한눈에. 고른 날은 까맣게, 일요일은 빨갛게·토요일은 파랗게.
+ * 예약 화면을 열자마자 「이번 주 어느 날이 붐비나」가 보이게 한다.
+ */
+function DateStrip({
+  selected, counts, onSelect,
+}: {
+  selected: string;
+  counts: ReadonlyMap<string, DayTally>;
+  onSelect: (date: string) => void;
+}) {
+  const dates = useMemo(() => stripDates(selected), [selected]);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = scroller.current;
+    const chip = box?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!box || !chip) return;
+    // 고른 날을 가운데로. scrollIntoView 는 화면 전체를 세로로도 밀어서 쓰지 않는다.
+    box.scrollTo({
+      left: chip.offsetLeft - (box.clientWidth - chip.offsetWidth) / 2,
+      behavior: "smooth",
+    });
+  }, [selected, dates]);
+  return (
+    <div className="resv-strip" ref={scroller} role="group" aria-label="날짜 고르기">
+      {dates.map((date, index) => {
+        const day = parseLocalDate(date);
+        const dow = dowIndex(day);
+        const count = counts.get(date);
+        const teams = count?.teams ?? 0;
+        const isToday = date === TODAY_STR;
+        const showMonth = index === 0 || day.getDate() === 1;
+        const classes = [
+          "resv-strip-day",
+          date === selected && "on",
+          isToday && "today",
+          dow === 6 && "sun",
+          dow === 5 && "sat",
+        ].filter(Boolean).join(" ");
+        return (
+          <button
+            key={date}
+            type="button"
+            className={classes}
+            aria-pressed={date === selected}
+            aria-label={`${longDateLabel(date)}${isToday ? " 오늘" : ""} ${teams}팀`}
+            onClick={() => onSelect(date)}
+          >
+            <span className="dow">{isToday ? "오늘" : showMonth ? `${day.getMonth() + 1}월` : DOW_KO[dow]}</span>
+            <span className="day">{day.getDate()}</span>
+            <span className={`cnt${teams === 0 ? " none" : ""}`}>{teams > 0 ? `${teams}팀` : "·"}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function PhoneIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.6a1 1 0 0 1-.25 1z"
+      />
+    </svg>
+  );
+}
+
 export default function Reservations() {
   const {
     reservations, upsertReservation, deleteReservation, deleteReservations,
@@ -216,6 +330,9 @@ export default function Reservations() {
   const [formClock, setFormClock] = useState(initialTime.clock);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [showMonthly, setShowMonthly] = useState(false);
+  // 휴대폰에서는 평소에 체크칸을 숨긴다. 「선택」을 눌러야 나타난다 — 카드마다 체크칸·수정 줄이 붙으면
+  // 예약 하나가 화면의 반을 먹는다.
+  const [selectMode, setSelectMode] = useState(false);
 
   const dayReservations = reservations.filter((r) => r.date === selectedDate && r.status !== "취소");
   const duplicateFlags = naverDuplicateFlags(dayReservations);
@@ -231,8 +348,8 @@ export default function Reservations() {
     let l = [...dayReservations].sort((a, b) => a.time.localeCompare(b.time));
     const q = query.trim();
     if (q) l = l.filter((r) => r.name.includes(q) || r.phone.includes(q));
-    if (filter === "오전") l = l.filter((r) => r.time < "12:00");
-    if (filter === "오후") l = l.filter((r) => r.time >= "12:00");
+    if (filter === "점심") l = l.filter((r) => r.time < DINNER_FROM);
+    if (filter === "저녁") l = l.filter((r) => r.time >= DINNER_FROM);
     if (filter === "주의") {
       l = l.filter((r) => r.status === "확인전화필요" || r.status === "단체" || r.people >= 6);
     }
@@ -243,11 +360,23 @@ export default function Reservations() {
   const visibleIds = list.map((r) => r.id);
   const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
   const selectedReservations = reservations.filter((r) => selectedIds.includes(r.id));
-  const selectedDateLabel = useMemo(() => {
-    const date = parseLocalDate(selectedDate);
-    const prefix = selectedDate === TODAY_STR ? "오늘 " : "";
-    return `${prefix}${DOW_KO[dowIndex(date)]}요일`;
-  }, [selectedDate]);
+  const selectedDateLabel = useMemo(() => longDateLabel(selectedDate), [selectedDate]);
+
+  /** 날짜 띠의 「N팀」 — 예약 전체에서 날마다 센다. */
+  const countsByDate = useMemo(() => {
+    const map = new Map<string, DayTally>();
+    reservations.forEach((r) => {
+      if (!isComing(r)) return;
+      const current = map.get(r.date) ?? { teams: 0, people: 0 };
+      current.teams += 1;
+      current.people += Number(r.people) || 0;
+      map.set(r.date, current);
+    });
+    return map;
+  }, [reservations]);
+  const dayTally = tally(dayReservations);
+  const lunchTally = tally(dayReservations.filter((r) => r.time < DINNER_FROM));
+  const dinnerTally = tally(dayReservations.filter((r) => r.time >= DINNER_FROM));
 
   const stats = useMemo(() => ({
     total: dayReservations.filter((r) => r.status !== "취소" && r.status !== "노쇼").length,
@@ -273,8 +402,17 @@ export default function Reservations() {
     setOpenId(null);
   };
 
-  const moveSelectedDate = (amount: number) => {
-    changeSelectedDate(addDays(selectedDate, amount));
+  const toggleSelectMode = () => {
+    setSelectMode((on) => {
+      if (on) setSelectedIds([]);
+      return !on;
+    });
+    setOpenId(null);
+  };
+
+  const closeForm = () => {
+    setShowForm(false);
+    setEditingId(null);
   };
 
   const toggleSelected = (id: number) => {
@@ -426,67 +564,166 @@ export default function Reservations() {
     showToast(editingId ? "예약을 수정했습니다" : "예약을 등록했습니다");
   };
 
-  return (
-    <>
-      <div className="spread reservation-toolbar" style={{ flexWrap: "wrap", gap: 10 }}>
-        <div className="row reservation-date-row">
-          <div className="reservation-date-control">
-            <button
-              type="button"
-              className="icon-btn date-step-btn"
-              aria-label="전날 예약 보기"
-              onClick={() => moveSelectedDate(-1)}
-            >
-              ‹
-            </button>
-            <input
-              type="date"
-              className="input reservation-date-input"
-              value={selectedDate}
-              onChange={(e) => changeSelectedDate(e.target.value)}
-            />
-            <button
-              type="button"
-              className="icon-btn date-step-btn"
-              aria-label="다음날 예약 보기"
-              onClick={() => moveSelectedDate(1)}
-            >
-              ›
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm today-jump-btn"
-              onClick={() => changeSelectedDate(TODAY_STR)}
-              disabled={selectedDate === TODAY_STR}
-            >
-              오늘
-            </button>
-          </div>
-          <span className="bold reservation-date-label">{selectedDateLabel}</span>
-        </div>
-        <div className="row reservation-actions-row" style={{ flex: 1, justifyContent: "flex-end" }}>
-          <div className="search-wrap">
-            <span className="search-ic">⌕</span>
-            <input
-              className="input"
-              placeholder="예약자명 또는 연락처 검색"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
+  const lunchItems = list.filter((r) => r.time < DINNER_FROM);
+  const dinnerItems = list.filter((r) => r.time >= DINNER_FROM);
+
+  /**
+   * 휴대폰 예약 카드. 시간·이름·인원이 먼저 읽히고, 요청사항은 노란 칸에, 누가 언제 받았는지는 맨 아래.
+   * 전화는 오른쪽 버튼 하나로 바로 건다. 누르면 펼쳐서 상태 처리·메모·삭제.
+   */
+  const renderCard = (r: Reservation) => {
+    const open = openId === r.id;
+    const naver = isNaver(r);
+    const picked = selectedIds.includes(r.id);
+    const menu = r.naver?.menu?.trim();
+    const dial = r.phone.replace(/[^\d+]/g, "");
+    const footer = [r.writer, r.createdAt && `${shortStamp(r.createdAt)} 접수`].filter(Boolean).join(" · ");
+    const classes = [
+      "resv-item",
+      naver && "naver",
+      isWarn(r) && "warn",
+      r.status === "방문완료" && "done",
+      r.status === "노쇼" && "noshow",
+      picked && "picked",
+    ].filter(Boolean).join(" ");
+    return (
+      <article key={r.id} className={classes}>
+        <div className="resv-item-row">
+          {selectMode && (
+            <label className="resv-item-check">
+              <input
+                type="checkbox"
+                checked={picked}
+                onChange={() => toggleSelected(r.id)}
+                aria-label={`${shortLabel(r)} 선택`}
+              />
+            </label>
+          )}
           <button
             type="button"
-            className={`btn btn-outline month-resv-open${showMonthly ? " on" : ""}`}
-            onClick={() => setShowMonthly((v) => !v)}
-            aria-pressed={showMonthly}
+            className="resv-item-main"
+            aria-expanded={selectMode ? undefined : open}
+            onClick={() => (selectMode ? toggleSelected(r.id) : setOpenId(open ? null : r.id))}
           >
-            📊 월별 집계
+            <span className="resv-item-time">{r.time}</span>
+            <span className="resv-item-body">
+              <span className="resv-item-title">
+                <span className="resv-item-name">{r.name}</span>
+                <span className="resv-item-party">{r.people}명</span>
+              </span>
+              <span className="resv-item-tags">
+                <NaverBadges r={r} duplicateWith={duplicateWith(r)} otherStore={isFromOtherStore(r, currentNaverBusinessId)} />
+                <HistoryBadges history={historyOf(r)} />
+                {/* 예약확정은 거의 모든 예약이라 따로 적지 않는다 — 다른 상태만 눈에 띄게 */}
+                {r.status !== "예약확정" && <StatusBadge status={r.status} />}
+                {r.seat && <span className="resv-item-seat">{r.seat}</span>}
+                {menu && <span className="resv-item-menu">{menu}</span>}
+              </span>
+              {r.request && <span className="resv-item-request">{r.request}</span>}
+              {r.memo && <span className="resv-item-memo">메모 · {r.memo}</span>}
+              {footer && <span className="resv-item-foot">{footer}</span>}
+            </span>
           </button>
-          <button className="btn btn-primary" onClick={openCreateForm}>
-            ＋ 예약 등록
-          </button>
+          {dial && !selectMode && (
+            <a className="resv-item-call" href={`tel:${dial}`} aria-label={`${r.name}님께 전화 걸기 (${r.phone})`}>
+              <PhoneIcon />
+            </a>
+          )}
+        </div>
+        {open && !selectMode && (
+          <div className="resv-card-body">
+                <div className="detail-line">
+                  <span className="k">연락처</span>
+                  <a className="v" href={`tel:${r.phone}`} style={{ color: "var(--green-700)" }}>☎ {r.phone}</a>
+                </div>
+                <div className="detail-line"><span className="k">요청사항</span><span className="v">{r.request ?? "-"}</span></div>
+                <div className="detail-line"><span className="k">작성자</span><span className="v">{r.writer}</span></div>
+                <HistoryLine history={historyOf(r)} phone={r.phone} />
+                <AlimtalkLine r={r} />
+                {duplicateWith(r).length > 0 && (
+                  <div className="detail-line">
+                    <span className="k">중복 확인</span>
+                    <span className="v naver-text">
+                      {isNaver(r) ? "직접 적은 예약" : "네이버 예약"}({duplicateWith(r).map(shortLabel).join(", ")})과 같은 손님일 수
+                      있습니다. 같은 예약이면 직접 적은 쪽을 지워 주세요.
+                      <button className="btn btn-outline btn-sm" style={{ marginLeft: 6 }} onClick={() => dismissDuplicate(r)}>
+                        다른 예약입니다
+                      </button>
+                    </span>
+                  </div>
+                )}
+            <div className="resv-actions resv-item-actions">
+              {QUICK_STATUS.map((q) => (
+                <button key={q.s} className={`btn ${q.cls}`} onClick={() => changeStatus(r, q.s)}>
+                  {q.ic} {q.s}
+                </button>
+              ))}
+              <button className="btn btn-outline" onClick={() => openEditForm(r)}>✎ 수정</button>
+              <button className="btn btn-danger" onClick={() => deleteOneReservation(r)}>× 삭제</button>
+            </div>
+            <textarea
+              className="textarea" style={{ marginTop: 10, minHeight: 56 }}
+              placeholder="메모 입력"
+              defaultValue={r.memo}
+              onBlur={(e) => {
+                if (e.target.value !== (r.memo ?? "")) upsertReservation({ ...r, memo: e.target.value });
+              }}
+            />
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  return (
+    <>
+      <div className="resv-head">
+        <div className="resv-head-date">
+          <strong>{selectedDateLabel}</strong>
+          {selectedDate === TODAY_STR && <span className="resv-today-tag">오늘</span>}
+        </div>
+        <div className="resv-head-actions">
+          {selectedDate !== TODAY_STR && (
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => changeSelectedDate(TODAY_STR)}>
+              오늘로
+            </button>
+          )}
+          {/* 띠 밖의 날은 달력으로. 버튼 위에 날짜 칸을 투명하게 덮어 휴대폰 달력이 그대로 뜬다. */}
+          <label className="btn btn-outline btn-sm resv-cal-btn">
+            📅 달력
+            <input
+              type="date"
+              value={selectedDate}
+              aria-label="달력에서 날짜 고르기"
+              onChange={(e) => changeSelectedDate(e.target.value)}
+              onClick={(e) => {
+                try { e.currentTarget.showPicker?.(); } catch { /* 지원하지 않는 브라우저는 기본 동작 */ }
+              }}
+            />
+          </label>
         </div>
       </div>
+
+      <DateStrip selected={selectedDate} counts={countsByDate} onSelect={changeSelectedDate} />
+
+      <section className="resv-summary" aria-label="이날 예약 요약">
+        <div className="resv-summary-main">
+          <span className="resv-summary-total">
+            {dayTally.teams}<small>팀</small>{dayTally.people}<small>명</small>
+          </span>
+          <span className="resv-summary-split">
+            <span>☀ 점심 {lunchTally.teams}팀 {lunchTally.people}명</span>
+            <span>☾ 저녁 {dinnerTally.teams}팀 {dinnerTally.people}명</span>
+          </span>
+        </div>
+        {stats.done + stats.call + stats.bad > 0 && (
+          <div className="resv-summary-status">
+            {stats.call > 0 && <span className="badge amber">확인전화 필요 {stats.call}</span>}
+            {stats.done > 0 && <span className="badge gray">방문완료 {stats.done}</span>}
+            {stats.bad > 0 && <span className="badge red">노쇼 {stats.bad}</span>}
+          </div>
+        )}
+      </section>
 
       <NaverSyncStatus state={naverSync} />
 
@@ -500,113 +737,133 @@ export default function Reservations() {
         />
       )}
 
-      <div className="grid grid-4 resv-stats">
-        <div className="stat-card">
-          <div><div className="stat-label">전체 예약</div><div className="stat-value">{stats.total}<span className="unit">건</span></div></div>
-          <div className="stat-icon">📋</div>
+      <div className="resv-tools">
+        <div className="search-wrap resv-search">
+          <span className="search-ic">⌕</span>
+          <input
+            className="input"
+            placeholder="이름·연락처 검색"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
         </div>
-        <div className="stat-card">
-          <div><div className="stat-label">방문완료</div><div className="stat-value">{stats.done}<span className="unit">건</span></div></div>
-          <div className="stat-icon">✓</div>
-        </div>
-        <div className="stat-card">
-          <div><div className="stat-label">확인전화 필요</div><div className="stat-value">{stats.call}<span className="unit">건</span></div></div>
-          <div className="stat-icon amber">☎</div>
-        </div>
-        <div className="stat-card">
-          <div><div className="stat-label">노쇼</div><div className="stat-value">{stats.bad}<span className="unit">건</span></div></div>
-          <div className="stat-icon red">!</div>
-        </div>
+        <button
+          type="button"
+          className={`btn btn-outline month-resv-open${showMonthly ? " on" : ""}`}
+          onClick={() => setShowMonthly((v) => !v)}
+          aria-pressed={showMonthly}
+        >
+          📊 월별
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline resv-select-toggle"
+          onClick={toggleSelectMode}
+          aria-pressed={selectMode}
+        >
+          {selectMode ? "선택 끝" : "선택"}
+        </button>
+        <button type="button" className="btn btn-primary resv-add-desktop" onClick={openCreateForm}>
+          ＋ 예약 등록
+        </button>
       </div>
 
       {showForm && (
-        <Card title={editingId ? "예약 수정" : "새 예약 등록"} icon="☎">
-          {editingId !== null && isNaver(form) && (
-            <div className="naver-note" style={{ marginTop: 0, marginBottom: 12 }}>
-              <span style={{ marginRight: 6 }}><NaverBadge /></span>
-              {NAVER_OWNED_NOTE}
-            </div>
-          )}
-          <div className="grid grid-3" style={{ gap: 12 }}>
-            <div>
-              <label className="field-label">예약자명 *</label>
-              <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="홍길동" />
-            </div>
-            <div>
-              <label className="field-label">연락처 *</label>
-              <input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="010-0000-0000" />
-              {/* 번호를 적으면 그 손님의 지난 예약 — 노쇼 이력이 있으면 빨갛게 */}
-              {formHistory ? (
-                <div className={`small field-hint resv-history ${formHistory.noShows > 0 ? "noshow" : ""}`}>
-                  이 번호: {historySummary(formHistory, TODAY_STR)}{formHistory.regular ? " · 단골" : ""}
+        /* 휴대폰에서는 아래에서 올라오는 시트, 넓은 화면에서는 지금처럼 목록 위 카드 */
+        <div
+          className="resv-form-sheet"
+          onClick={(e) => { if (e.target === e.currentTarget) closeForm(); }}
+        >
+          <div className="resv-form-sheet-inner" role="dialog" aria-modal="true" aria-label={editingId ? "예약 수정" : "새 예약 등록"}>
+            <Card title={editingId ? "예약 수정" : "새 예약 등록"} icon="☎">
+              {editingId !== null && isNaver(form) && (
+                <div className="naver-note" style={{ marginTop: 0, marginBottom: 12 }}>
+                  <span style={{ marginRight: 6 }}><NaverBadge /></span>
+                  {NAVER_OWNED_NOTE}
                 </div>
-              ) : form.phone.replace(/\D/g, "").length >= 10 ? (
-                <div className="small field-hint muted">처음 오시는 손님입니다</div>
-              ) : null}
-            </div>
-            <div>
-              <label className="field-label">예약일</label>
-              <input type="date" className="input" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
-            </div>
-          </div>
-
-          <div className="grid grid-3" style={{ gap: 12, marginTop: 14 }}>
-            <div>
-              <label className="field-label">오전/오후</label>
-              <div className="segmented">
-                <button className={formPeriod === "AM" ? "on" : ""} onClick={() => setFormPeriod("AM")}>오전</button>
-                <button className={formPeriod === "PM" ? "on" : ""} onClick={() => setFormPeriod("PM")}>오후</button>
+              )}
+              <div className="grid grid-3" style={{ gap: 12 }}>
+                <div>
+                  <label className="field-label">예약자명 *</label>
+                  <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="홍길동" />
+                </div>
+                <div>
+                  <label className="field-label">연락처 *</label>
+                  <input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="010-0000-0000" />
+                  {/* 번호를 적으면 그 손님의 지난 예약 — 노쇼 이력이 있으면 빨갛게 */}
+                  {formHistory ? (
+                    <div className={`small field-hint resv-history ${formHistory.noShows > 0 ? "noshow" : ""}`}>
+                      이 번호: {historySummary(formHistory, TODAY_STR)}{formHistory.regular ? " · 단골" : ""}
+                    </div>
+                  ) : form.phone.replace(/\D/g, "").length >= 10 ? (
+                    <div className="small field-hint muted">처음 오시는 손님입니다</div>
+                  ) : null}
+                </div>
+                <div>
+                  <label className="field-label">예약일</label>
+                  <input type="date" className="input" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
+                </div>
               </div>
-            </div>
-            <div>
-              <label className="field-label">시간 직접입력</label>
-              <input className="input" value={formClock} onChange={(e) => setFormClock(e.target.value)} placeholder="예: 7:30" inputMode="numeric" />
-            </div>
-            <div>
-              <label className="field-label">상태</label>
-              <select className="select" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as ResvStatus })}>
-                {ACTIVE_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
-              </select>
-            </div>
-          </div>
 
-          <div className="grid grid-3" style={{ gap: 12, marginTop: 14 }}>
-            <div>
-              <label className="field-label">인원</label>
-              <input className="input" type="number" min={1} value={form.people} onChange={(e) => setForm({ ...form, people: Number(e.target.value) })} />
-            </div>
-            <div>
-              <label className="field-label">좌석</label>
-              <input
-                className="input"
-                value={form.seat}
-                onChange={(e) => setForm({ ...form, seat: e.target.value })}
-                placeholder="예: 창가, 룸1, 12번 테이블"
-              />
-            </div>
-            <div>
-              <label className="field-label">작성자</label>
-              <input className="input" value={form.writer} onChange={(e) => setForm({ ...form, writer: e.target.value })} />
-            </div>
-          </div>
+              <div className="grid grid-3" style={{ gap: 12, marginTop: 14 }}>
+                <div>
+                  <label className="field-label">오전/오후</label>
+                  <div className="segmented">
+                    <button className={formPeriod === "AM" ? "on" : ""} onClick={() => setFormPeriod("AM")}>오전</button>
+                    <button className={formPeriod === "PM" ? "on" : ""} onClick={() => setFormPeriod("PM")}>오후</button>
+                  </div>
+                </div>
+                <div>
+                  <label className="field-label">시간 직접입력</label>
+                  <input className="input" value={formClock} onChange={(e) => setFormClock(e.target.value)} placeholder="예: 7:30" inputMode="numeric" />
+                </div>
+                <div>
+                  <label className="field-label">상태</label>
+                  <select className="select" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as ResvStatus })}>
+                    {ACTIVE_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+                  </select>
+                </div>
+              </div>
 
-          <div style={{ marginTop: 14 }}>
-            <label className="field-label">요청사항</label>
-            <input className="input" value={form.request ?? ""} onChange={(e) => setForm({ ...form, request: e.target.value })} placeholder="유아의자, 창가 선호 등" />
+              <div className="grid grid-3" style={{ gap: 12, marginTop: 14 }}>
+                <div>
+                  <label className="field-label">인원</label>
+                  <input className="input" type="number" min={1} value={form.people} onChange={(e) => setForm({ ...form, people: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <label className="field-label">좌석</label>
+                  <input
+                    className="input"
+                    value={form.seat}
+                    onChange={(e) => setForm({ ...form, seat: e.target.value })}
+                    placeholder="예: 창가, 룸1, 12번 테이블"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">작성자</label>
+                  <input className="input" value={form.writer} onChange={(e) => setForm({ ...form, writer: e.target.value })} />
+                </div>
+              </div>
+
+              <div style={{ marginTop: 14 }}>
+                <label className="field-label">요청사항</label>
+                <input className="input" value={form.request ?? ""} onChange={(e) => setForm({ ...form, request: e.target.value })} placeholder="유아의자, 창가 선호 등" />
+              </div>
+              <div style={{ marginTop: 14 }}>
+                <label className="field-label">메모</label>
+                <textarea className="textarea" value={form.memo ?? ""} onChange={(e) => setForm({ ...form, memo: e.target.value })} placeholder="내부 메모" />
+              </div>
+              <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
+                <button className="btn btn-outline" onClick={closeForm}>닫기</button>
+                <button className="btn btn-primary" onClick={submitForm}>{editingId ? "수정 저장" : "예약 저장"}</button>
+              </div>
+            </Card>
           </div>
-          <div style={{ marginTop: 14 }}>
-            <label className="field-label">메모</label>
-            <textarea className="textarea" value={form.memo ?? ""} onChange={(e) => setForm({ ...form, memo: e.target.value })} placeholder="내부 메모" />
-          </div>
-          <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
-            <button className="btn btn-outline" onClick={() => { setShowForm(false); setEditingId(null); }}>닫기</button>
-            <button className="btn btn-primary" onClick={submitForm}>{editingId ? "수정 저장" : "예약 저장"}</button>
-          </div>
-        </Card>
+        </div>
       )}
 
       <div className="filter-chips">
-        {(["전체", "오전", "오후", "주의"] as Filter[]).map((f) => (
+        {(["전체", "점심", "저녁", "주의"] as Filter[]).map((f) => (
           <button key={f} className={`fchip ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)}>
             {f}
             {f === "주의" && <span className="cnt">{dayReservations.filter(isWarn).length}</span>}
@@ -614,7 +871,7 @@ export default function Reservations() {
         ))}
       </div>
 
-      <div className="bulk-bar">
+      <div className={`bulk-bar${selectMode ? "" : " resv-bulk-idle"}`}>
         <label className="check-row">
           <input type="checkbox" checked={allVisibleSelected} onChange={toggleSelectAll} />
           <span>전체선택</span>
@@ -674,82 +931,27 @@ export default function Reservations() {
           </div>
         </Card>
 
-        <div className="stack resv-card-list" style={{ gap: 10 }}>
-          {list.map((r) => {
-            const open = openId === r.id;
+        <div className="stack resv-card-list">
+          {([["점심", "☀", lunchItems], ["저녁", "☾", dinnerItems]] as const).map(([label, icon, items]) => {
+            if (items.length === 0) return null;
+            const sectionTally = tally(items);
             return (
-              <div key={r.id} className={`resv-card ${isWarn(r) ? "hl" : ""}`}>
-                <div className="resv-card-select">
-                  <label className="check-row">
-                    <input type="checkbox" checked={selectedIds.includes(r.id)} onChange={() => toggleSelected(r.id)} />
-                    <span>선택</span>
-                  </label>
-                  <button className="btn btn-outline btn-sm" onClick={() => openEditForm(r)}>수정</button>
+              <section key={label} className="resv-section" aria-label={`${label} 예약`}>
+                <h3 className="resv-section-head">
+                  <span className="ic" aria-hidden="true">{icon}</span>
+                  {label}
+                  <span className="cnt">{sectionTally.teams}팀 {sectionTally.people}명</span>
+                </h3>
+                <div className="resv-section-list">
+                  {items.map(renderCard)}
                 </div>
-                <button className="resv-card-head" onClick={() => setOpenId(open ? null : r.id)}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="spread">
-                      <span className="list-time" style={{ fontSize: 17 }}>{r.time}</span>
-                      <span className="row" style={{ gap: 6 }}>
-                        <NaverBadges r={r} duplicateWith={duplicateWith(r)} otherStore={isFromOtherStore(r, currentNaverBusinessId)} />
-                        <HistoryBadges history={historyOf(r)} />
-                        {r.people >= 6 && r.status !== "단체" && <Badge tone="orange">{r.people}명</Badge>}
-                        <StatusBadge status={r.status} />
-                      </span>
-                    </div>
-                    <div className="resv-card-name">{r.name}</div>
-                    <div className="resv-card-meta">
-                      {[`${r.people}명`, r.seat].filter(Boolean).join(" · ")}
-                    </div>
-                    {r.request && <div className="resv-card-request">{r.request}</div>}
-                  </div>
-                  <span className={`chev ${open ? "open" : ""}`}>›</span>
-                </button>
-                {open && (
-                  <div className="resv-card-body">
-                    <div className="detail-line">
-                      <span className="k">연락처</span>
-                      <a className="v" href={`tel:${r.phone}`} style={{ color: "var(--green-700)" }}>☎ {r.phone}</a>
-                    </div>
-                    <div className="detail-line"><span className="k">요청사항</span><span className="v">{r.request ?? "-"}</span></div>
-                    <div className="detail-line"><span className="k">작성자</span><span className="v">{r.writer}</span></div>
-                    <HistoryLine history={historyOf(r)} phone={r.phone} />
-                    <AlimtalkLine r={r} />
-                    {duplicateWith(r).length > 0 && (
-                      <div className="detail-line">
-                        <span className="k">중복 확인</span>
-                        <span className="v naver-text">
-                          {isNaver(r) ? "직접 적은 예약" : "네이버 예약"}({duplicateWith(r).map(shortLabel).join(", ")})과 같은 손님일 수
-                          있습니다. 같은 예약이면 직접 적은 쪽을 지워 주세요.
-                          <button className="btn btn-outline btn-sm" style={{ marginLeft: 6 }} onClick={() => dismissDuplicate(r)}>
-                            다른 예약입니다
-                          </button>
-                        </span>
-                      </div>
-                    )}
-                    <div className="resv-actions">
-                      {QUICK_STATUS.map((q) => (
-                        <button key={q.s} className={`btn ${q.cls}`} onClick={() => changeStatus(r, q.s)}>
-                          {q.ic} {q.s}
-                        </button>
-                      ))}
-                      <button className="btn btn-danger" onClick={() => deleteOneReservation(r)}>
-                        × 삭제
-                      </button>
-                    </div>
-                    <textarea
-                      className="textarea" style={{ marginTop: 10, minHeight: 56 }}
-                      placeholder="메모 입력"
-                      defaultValue={r.memo}
-                      onBlur={(e) => upsertReservation({ ...r, memo: e.target.value })}
-                    />
-                  </div>
-                )}
-              </div>
+              </section>
             );
           })}
           {list.length === 0 && (
-            <Card><div className="muted" style={{ textAlign: "center", padding: "20px 0" }}>조건에 맞는 예약이 없습니다</div></Card>
+            <div className="resv-empty">
+              {dayReservations.length === 0 ? "이날은 예약이 없습니다" : "조건에 맞는 예약이 없습니다"}
+            </div>
           )}
         </div>
 
@@ -849,6 +1051,12 @@ export default function Reservations() {
           )}
         </div>
       </div>
+
+      {!showForm && !selectMode && (
+        <button type="button" className="resv-fab" onClick={openCreateForm}>
+          ＋ 예약 등록
+        </button>
+      )}
     </>
   );
 }
