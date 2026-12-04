@@ -607,18 +607,17 @@ export default function Reservations() {
           >
             <span className="resv-item-time">{r.time}</span>
             <span className="resv-item-body">
+              {/* 이름·인원·좌석·꼬리표를 한 줄에 — 넘치면 다음 줄로. 줄 하나가 곧 카드 높이다. */}
               <span className="resv-item-title">
                 <span className="resv-item-name">{r.name}</span>
                 <span className="resv-item-party">{r.people}명</span>
-              </span>
-              <span className="resv-item-tags">
+                {r.seat && <span className="resv-item-seat">{r.seat}</span>}
                 <NaverBadges r={r} duplicateWith={duplicateWith(r)} otherStore={isFromOtherStore(r, currentNaverBusinessId)} />
                 <HistoryBadges history={historyOf(r)} />
                 {/* 예약확정은 거의 모든 예약이라 따로 적지 않는다 — 다른 상태만 눈에 띄게 */}
                 {r.status !== "예약확정" && <StatusBadge status={r.status} />}
-                {r.seat && <span className="resv-item-seat">{r.seat}</span>}
-                {menu && <span className="resv-item-menu">{menu}</span>}
               </span>
+              {menu && <span className="resv-item-menu">{menu}</span>}
               {r.request && <span className="resv-item-request">{r.request}</span>}
               {r.memo && <span className="resv-item-memo">메모 · {r.memo}</span>}
               {footer && <span className="resv-item-foot">{footer}</span>}
@@ -677,6 +676,8 @@ export default function Reservations() {
 
   return (
     <>
+      {/* 위쪽 조작부는 한 덩어리로 — 화면(.page)이 자식마다 띄우는 큰 간격을 여기서는 좁힌다 */}
+      <div className="resv-top">
       <div className="resv-head">
         <div className="resv-head-date">
           <strong>{selectedDateLabel}</strong>
@@ -887,6 +888,7 @@ export default function Reservations() {
             <button className="btn btn-outline btn-sm" onClick={() => setSelectedIds([])}>선택해제</button>
           </>
         )}
+      </div>
       </div>
 
       <div className="grid grid-main-side resv-layout">
